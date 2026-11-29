@@ -1,0 +1,30 @@
+algoritmo compra
+    definir cantidad, contador como entero;
+    definir precio, descuento, total como real;
+
+    escribir('Ingrese la cantidad de productos:');
+    leer(cantidad);
+
+    contador <- 1;
+    total <- 0.0;
+
+    mientras contador <= cantidad
+
+        escribir('Ingrese el precio del producto:', contador);
+        leer(precio);
+
+        si precio >= 500.0 entonces
+            descuento <- precio * 0.10;
+            precio <- precio - descuento;
+            escribir('Descuento aplicado:', descuento);
+        contrario
+            escribir('Producto sin descuento');
+        finsi
+
+        total <- total + precio;
+        contador <- contador + 1;
+
+    finmientras
+
+    escribir('Total a pagar:', total);
+    finalgoritmo

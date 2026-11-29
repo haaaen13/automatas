@@ -240,353 +240,405 @@ namespace LexerProject
             }
         }
 
-        private void GenerarLeer(Cuadruplo c)
-        {
-            I("call READ_INT");
-            if (TipoDe(c.Resultado) == TipoDato.Real)
-            {
-                I("mov bx, 10");
-                I("imul bx");
-            }
-            I($"mov {Destino(c.Resultado)}, ax");
-        }
-
-        private void GenerarAsignacion(Cuadruplo c)
-        {
-            string dst = Destino(c.Resultado);
-            if (EsConstante(c.Arg1))
-                I($"mov {dst}, {Op(c.Arg1)}");
-            else
-            {
-                I($"mov ax, {Op(c.Arg1)}");
-                I($"mov {dst}, ax");
-            }
-        }
-
-        private void GenerarInt2Real(Cuadruplo c)
-        {
-            if (EsConstante(c.Arg1))
-            {
-                long v = long.Parse(c.Arg1, CultureInfo.InvariantCulture) * 10;
-                if (v < -32768 || v > 32767)
-                    Advertencias.Add($"La constante {c.Arg1} convertida a real (x10) no cabe en 16 bits.");
-                I($"mov {c.Resultado}, {v}");
-            }
-            else
-            {
-                I($"mov ax, {Op(c.Arg1)}");
-                I("mov bx, 10");
-                I("imul bx");
-                I($"mov {Destino(c.Resultado)}, ax");
-            }
-        }
-
-        private void GenerarSumaResta(Cuadruplo c)
-        {
-            string m = c.Operador == "+" ? "add" : "sub";
-            I($"mov ax, {Op(c.Arg1)}");
-            I($"{m} ax, {Op(c.Arg2)}");
-            I($"mov {Destino(c.Resultado)}, ax");
-        }
-
-        private void GenerarMultiplicacion(Cuadruplo c)
-        {
-            I($"mov ax, {Op(c.Arg1)}");
-            I($"mov bx, {Op(c.Arg2)}");
-            I("imul bx");
-            if (TipoDe(c.Resultado) == TipoDato.Real)
-            {
-                // (a*10)*(b*10) = r*100: se divide entre 10 para volver a x10.
-                I("mov bx, 10");
-                I("idiv bx");
-            }
-            I($"mov {Destino(c.Resultado)}, ax");
-        }
-
-        private void GenerarDivision(Cuadruplo c)
-        {
-            I($"mov ax, {Op(c.Arg1)}");
-            if (TipoDe(c.Resultado) == TipoDato.Real)
-            {
-                // (a*10)/(b*10) = r: se multiplica antes por 10 para conservar x10.
-                I("mov bx, 10");
-                I("imul bx");
-                I($"mov bx, {Op(c.Arg2)}");
-            }
-            else
-            {
-                I("cwd");
-                I($"mov bx, {Op(c.Arg2)}");
-            }
-            I("idiv bx");
-            I($"mov {Destino(c.Resultado)}, ax");
-        }
-
-        private static string SaltoCondicional(string op) => op switch
-        {
-            "<" => "jl",
-            "<=" => "jle",
-            ">" => "jg",
-            ">=" => "jge",
-            "=" => "je",
-            "<>" => "jne",
-            _ => throw new InvalidOperationException($"Operador relacional invalido: {op}")
-        };
-
-        private void GenerarRelacional(Cuadruplo c)
-        {
-            int k = ++_k;
-            I($"mov ax, {Op(c.Arg1)}");
-            I($"cmp ax, {Op(c.Arg2)}");
-            I($"{SaltoCondicional(c.Operador)} cierto{k}");
-            I($"mov {c.Resultado}, 0");
-            I($"jmp finc{k}");
-            Etiqueta($"cierto{k}");
-            I($"mov {c.Resultado}, 1");
-            Etiqueta($"finc{k}");
-        }
-
-        private void GenerarIfFalse(Cuadruplo c)
-        {
-            // Forma segura: jne salta siempre corto; jmp alcanza cualquier distancia.
-            int k = ++_k;
-            I($"cmp {c.Arg1}, 0");
-            I($"jne sigue{k}");
-            I($"jmp {c.Resultado}");
-            Etiqueta($"sigue{k}");
-        }
-
-        private void GenerarPrint(Cuadruplo c)
-        {
-            if (EsCadena(c.Arg1))
-            {
-                int n = _cadenas.IndexOf(QuitarComillas(c.Arg1)) + 1;
-                I($"mov dx, offset msg{n}");
-                I("call PRINT_STR");
-            }
-            else
-            {
-                I($"mov ax, {Op(c.Arg1)}");
-                I(TipoDe(c.Arg1) == TipoDato.Real ? "call PRINT_REAL" : "call PRINT_INT");
-            }
-            I("call PRINT_NL");
-        }
-
-        // ============================================================
-        // Mapa de memoria y archivo final
-        // ============================================================
-
-        private static string NombreTipo(TipoDato t) => t.ToString().ToLowerInvariant();
-
-        private void ConstruirMapaMemoria()
-        {
-            MapaMemoria.Clear();
-            int off = 0;
-            foreach (string v in _variables)
-            {
-                MapaMemoria.Add(new EntradaMemoria
-                { Nombre = "v_" + v, Desplazamiento = off, Tipo = NombreTipo(_tiposVariables[v]), Clase = "variable" });
-                off += 2;
-            }
-            foreach (string t in _tiposTemporales.Keys.OrderBy(x => int.Parse(x.Substring(1))))
-            {
-                MapaMemoria.Add(new EntradaMemoria
-                { Nombre = t, Desplazamiento = off, Tipo = NombreTipo(_tiposTemporales[t]), Clase = "temporal" });
-                off += 2;
-            }
-            for (int i = 0; i < _cadenas.Count; i++)
-            {
-                MapaMemoria.Add(new EntradaMemoria
-                { Nombre = $"msg{i + 1}", Desplazamiento = off, Tipo = "cadena", Clase = "cadena" });
-                off += _cadenas[i].Length + 1; // + terminador '$'
-            }
-        }
-
-        // db 'texto', '$'  (un '$' dentro del texto se emite como 24h)
-        private static string DefinirCadena(string texto)
-        {
-            var partes = new List<string>();
-            var actual = new StringBuilder();
-            foreach (char ch in texto)
-            {
-                if (ch == '$')
-                {
-                    if (actual.Length > 0) { partes.Add($"'{actual}'"); actual.Clear(); }
-                    partes.Add("24h");
-                }
-                else actual.Append(ch);
-            }
-            if (actual.Length > 0) partes.Add($"'{actual}'");
-            partes.Add("'$'");
-            return string.Join(", ", partes);
-        }
-
-        private string ArmarArchivo()
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine("; Codigo objeto generado a partir de los cuadruplos (Fase 6)");
-            sb.AppendLine(".model small");
-            sb.AppendLine(".stack 100h");
-            sb.AppendLine(".data");
-            foreach (string v in _variables)
-                sb.AppendLine($"    v_{v,-12} dw 0        ; {NombreTipo(_tiposVariables[v])}");
-            foreach (string t in _tiposTemporales.Keys.OrderBy(x => int.Parse(x.Substring(1))))
-                sb.AppendLine($"    {t,-14} dw 0        ; temporal {NombreTipo(_tiposTemporales[t])}");
-            for (int i = 0; i < _cadenas.Count; i++)
-                sb.AppendLine($"    msg{i + 1,-11} db {DefinirCadena(_cadenas[i])}");
-            sb.AppendLine(".code");
-            sb.AppendLine("main proc");
-            sb.AppendLine("    mov ax, @data");
-            sb.AppendLine("    mov ds, ax");
-            sb.AppendLine();
-            foreach (string linea in _codigo) sb.AppendLine(linea);
-            sb.AppendLine();
-            sb.AppendLine("    mov ax, 4C00h");
-            sb.AppendLine("    int 21h");
-            sb.AppendLine("main endp");
-            sb.AppendLine();
-            sb.AppendLine(Biblioteca);
-            sb.AppendLine("end main");
-            return sb.ToString();
-        }
-
-        // ============================================================
-        // Biblioteca de apoyo (INT 21h)
-        // ============================================================
-
-        private const string Biblioteca = """
+private void GenerarLeer(Cuadruplo c)
+{
+if (TipoDe(c.Resultado) == TipoDato.Real)
+I("call READ_REAL");
+else
+I("call READ_INT");
+I($"mov {Destino(c.Resultado)}, ax");
+}
+private void GenerarAsignacion(Cuadruplo c)
+{
+string dst = Destino(c.Resultado);
+if (EsConstante(c.Arg1))
+I($"mov {dst}, {Op(c.Arg1)}");
+else
+{
+I($"mov ax, {Op(c.Arg1)}");
+I($"mov {dst}, ax");
+}
+}
+private void GenerarInt2Real(Cuadruplo c)
+{
+if (EsConstante(c.Arg1))
+{
+long v = long.Parse(c.Arg1, CultureInfo.InvariantCulture) * 10;
+if (v < -32768 || v > 32767)
+Advertencias.Add($"La constante {c.Arg1} convertida a real (x10) no cabe en 16 bits.");
+I($"mov {c.Resultado}, {v}");
+}
+else
+{
+I($"mov ax, {Op(c.Arg1)}");
+I("mov bx, 10");
+I("imul bx");
+I($"mov {Destino(c.Resultado)}, ax");
+}
+}
+private void GenerarSumaResta(Cuadruplo c)
+{
+string m = c.Operador == "+" ? "add" : "sub";
+I($"mov ax, {Op(c.Arg1)}");
+I($"{m} ax, {Op(c.Arg2)}");
+I($"mov {Destino(c.Resultado)}, ax");
+}
+private void GenerarMultiplicacion(Cuadruplo c)
+{
+I($"mov ax, {Op(c.Arg1)}");
+I($"mov bx, {Op(c.Arg2)}");
+I("imul bx");
+if (TipoDe(c.Resultado) == TipoDato.Real)
+{
+// (a10)(b10) = r100 en DX:AX -> dividir entre 10 para volver a x10.
+I("mov bx, 10");
+I("idiv bx");
+}
+I($"mov {Destino(c.Resultado)}, ax");
+}
+private void GenerarDivision(Cuadruplo c)
+{
+I($"mov ax, {Op(c.Arg1)}");
+if (TipoDe(c.Resultado) == TipoDato.Real)
+{
+// (a*10)10 = a100 en DX:AX (IMUL extiende el signo a DX).
+I("mov bx, 10");
+I("imul bx");
+I($"mov bx, {Op(c.Arg2)}");
+}
+else
+{
+I("cwd");
+I($"mov bx, {Op(c.Arg2)}");
+}
+I("idiv bx");
+I($"mov {Destino(c.Resultado)}, ax");
+}
+private static string SaltoCondicional(string op) => op switch
+{
+"<" => "jl",
+"<=" => "jle",
+">" => "jg",
+">=" => "jge",
+"=" => "je",
+"<>" => "jne",
+_ => throw new InvalidOperationException($"Operador relacional invalido: {op}")
+};
+private void GenerarRelacional(Cuadruplo c)
+{
+int k = ++_k;
+I($"mov ax, {Op(c.Arg1)}");
+I($"cmp ax, {Op(c.Arg2)}");
+I($"{SaltoCondicional(c.Operador)} cierto{k}");
+I($"mov {c.Resultado}, 0");
+I($"jmp finc{k}");
+Etiqueta($"cierto{k}");
+I($"mov {c.Resultado}, 1");
+Etiqueta($"finc{k}");
+}
+private void GenerarIfFalse(Cuadruplo c)
+{
+// Forma segura: jne salta siempre corto; jmp alcanza cualquier distancia.
+int k = ++_k;
+I($"cmp {c.Arg1}, 0");
+I($"jne sigue{k}");
+I($"jmp {c.Resultado}");
+Etiqueta($"sigue{k}");
+}
+private void GenerarPrint(Cuadruplo c)
+{
+if (EsCadena(c.Arg1))
+{
+int n = _cadenas.IndexOf(QuitarComillas(c.Arg1)) + 1;
+I($"mov dx, offset msg{n}");
+I("call PRINT_STR");
+}
+else
+{
+I($"mov ax, {Op(c.Arg1)}");
+I(TipoDe(c.Arg1) == TipoDato.Real ? "call PRINT_REAL" : "call PRINT_INT");
+}
+I("call PRINT_NL");
+}
+// ============================================================
+// Mapa de memoria y archivo final
+// ============================================================
+private static string NombreTipo(TipoDato t) => t.ToString().ToLowerInvariant();
+private void ConstruirMapaMemoria()
+{
+MapaMemoria.Clear();
+int off = 0;
+foreach (string v in _variables)
+{
+MapaMemoria.Add(new EntradaMemoria
+{ Nombre = "v_" + v, Desplazamiento = off, Tipo = NombreTipo(_tiposVariables[v]), Clase = "variable" });
+off += 2;
+}
+foreach (string t in _tiposTemporales.Keys.OrderBy(x => int.Parse(x.Substring(1))))
+{
+MapaMemoria.Add(new EntradaMemoria
+{ Nombre = t, Desplazamiento = off, Tipo = NombreTipo(_tiposTemporales[t]), Clase = "temporal" });
+off += 2;
+}
+for (int i = 0; i < _cadenas.Count; i++)
+{
+MapaMemoria.Add(new EntradaMemoria
+{ Nombre = $"msg{i + 1}", Desplazamiento = off, Tipo = "cadena", Clase = "cadena" });
+off += _cadenas[i].Length + 1; // + terminador '$'
+}
+}
+// db 'texto', '$'  (un '$' dentro del texto se emite como 24h)
+private static string DefinirCadena(string texto)
+{
+var partes = new List<string>();
+var actual = new StringBuilder();
+foreach (char ch in texto)
+{
+if (ch == '$')
+{
+if (actual.Length > 0) { partes.Add($"'{actual}'"); actual.Clear(); }
+partes.Add("24h");
+}
+else actual.Append(ch);
+}
+if (actual.Length > 0) partes.Add($"'{actual}'");
+partes.Add("'$'");
+return string.Join(", ", partes);
+}
+private string ArmarArchivo()
+{
+var sb = new StringBuilder();
+sb.AppendLine("; Codigo objeto generado a partir de los cuadruplos (Fase 6)");
+sb.AppendLine(".model small");
+sb.AppendLine(".stack 100h");
+sb.AppendLine(".data");
+foreach (string v in _variables)
+sb.AppendLine($"    v_{v,-12} dw 0        ; {NombreTipo(_tiposVariables[v])}");
+foreach (string t in _tiposTemporales.Keys.OrderBy(x => int.Parse(x.Substring(1))))
+sb.AppendLine($"    {t,-14} dw 0        ; temporal {NombreTipo(_tiposTemporales[t])}");
+for (int i = 0; i < _cadenas.Count; i++)
+sb.AppendLine($"    msg{i + 1,-11} db {DefinirCadena(_cadenas[i])}");
+sb.AppendLine(".code");
+sb.AppendLine("main proc");
+sb.AppendLine("    mov ax, @data");
+sb.AppendLine("    mov ds, ax");
+sb.AppendLine();
+foreach (string linea in _codigo) sb.AppendLine(linea);
+sb.AppendLine();
+sb.AppendLine("    mov ax, 4C00h");
+sb.AppendLine("    int 21h");
+sb.AppendLine("main endp");
+sb.AppendLine();
+sb.AppendLine(Biblioteca);
+sb.AppendLine("end main");
+return sb.ToString();
+}
+// ============================================================
+// Biblioteca de apoyo (INT 21h)
+// ============================================================
+private const string Biblioteca = """
 ; ================= BIBLIOTECA DE APOYO (INT 21h) =================
 READ_INT proc              ; lee entero con signo -> AX
-    push bx
-    push cx
-    push dx
-    xor bx, bx             ; acumulador
-    xor cx, cx             ; CX = 1 si negativo
-    mov ah, 01h
-    int 21h
-    cmp al, '-'
-    jne ri_dig
-    mov cx, 1
-    mov ah, 01h
-    int 21h
+push bx
+push cx
+push dx
+xor bx, bx             ; acumulador
+xor cx, cx             ; CX = 1 si negativo
+mov ah, 01h
+int 21h
+cmp al, '-'
+jne ri_dig
+mov cx, 1
+mov ah, 01h
+int 21h
 ri_dig:
-    cmp al, 13             ; Enter termina
-    je ri_fin
-    sub al, '0'
-    mov ah, 0
-    push ax
-    mov ax, 10
-    mul bx                 ; AX = acumulador * 10
-    mov bx, ax
-    pop ax
-    add bx, ax
-    mov ah, 01h
-    int 21h
-    jmp ri_dig
+cmp al, 13             ; Enter termina
+je ri_fin
+sub al, '0'
+mov ah, 0
+push ax
+mov ax, 10
+mul bx                 ; AX = acumulador * 10
+mov bx, ax
+pop ax
+add bx, ax
+mov ah, 01h
+int 21h
+jmp ri_dig
 ri_fin:
-    mov ax, bx
-    cmp cx, 0
-    je ri_pos
-    neg ax
+mov ax, bx
+cmp cx, 0
+je ri_pos
+neg ax
 ri_pos:
-    mov dl, 10             ; avance de linea tras el Enter
-    push ax
-    mov ah, 02h
-    int 21h
-    pop ax
-    pop dx
-    pop cx
-    pop bx
-    ret
+mov dl, 10             ; avance de linea tras el Enter
+push ax
+mov ah, 02h
+int 21h
+pop ax
+pop dx
+pop cx
+pop bx
+ret
 READ_INT endp
-
+READ_REAL proc             ; lee real x10 con signo -> AX (ej. "15.5" -> 155, "15" -> 150)
+push bx
+push cx
+push dx
+xor bx, bx             ; acumulador
+xor cx, cx             ; CX = 1 si negativo
+mov ah, 01h
+int 21h
+cmp al, '-'
+jne rr_int
+mov cx, 1
+mov ah, 01h
+int 21h
+rr_int:
+cmp al, 13             ; Enter sin punto decimal
+je rr_sin_punto
+cmp al, '.'            ; Punto decimal encontrado
+je rr_punto
+sub al, '0'
+mov ah, 0
+push ax
+mov ax, 10
+mul bx
+mov bx, ax
+pop ax
+add bx, ax
+mov ah, 01h
+int 21h
+jmp rr_int
+rr_sin_punto:
+mov ax, 10
+mul bx                 ; escalar x10
+mov bx, ax
+jmp rr_fin
+rr_punto:
+mov ax, 10
+mul bx                 ; parte entera x10
+mov bx, ax
+mov ah, 01h            ; leer primer digito decimal
+int 21h
+cmp al, 13
+je rr_fin
+sub al, '0'
+mov ah, 0
+add bx, ax             ; sumar decima
+rr_ignorar:                ; ignorar digitos extra despues del primer decimal hasta Enter
+mov ah, 01h
+int 21h
+cmp al, 13
+jne rr_ignorar
+rr_fin:
+mov ax, bx
+cmp cx, 0
+je rr_pos
+neg ax
+rr_pos:
+mov dl, 10
+push ax
+mov ah, 02h
+int 21h
+pop ax
+pop dx
+pop cx
+pop bx
+ret
+READ_REAL endp
 PRINT_STR proc             ; DX = offset de cadena terminada en '$'
-    push ax
-    mov ah, 09h
-    int 21h
-    pop ax
-    ret
+push ax
+mov ah, 09h
+int 21h
+pop ax
+ret
 PRINT_STR endp
-
 PRINT_NL proc
-    push ax
-    push dx
-    mov ah, 02h
-    mov dl, 13
-    int 21h
-    mov dl, 10
-    int 21h
-    pop dx
-    pop ax
-    ret
+push ax
+push dx
+mov ah, 02h
+mov dl, 13
+int 21h
+mov dl, 10
+int 21h
+pop dx
+pop ax
+ret
 PRINT_NL endp
-
-PRINT_INT proc             ; imprime AX como entero con signo
-    push ax
-    push bx
-    push cx
-    push dx
-    cmp ax, 0
-    jge pi_pos
-    push ax
-    mov dl, '-'
-    mov ah, 02h
-    int 21h
-    pop ax
-    neg ax
+PRINT_UINT proc            ; imprime AX como entero SIN signo (0..65535)
+push ax
+push bx
+push cx
+push dx
+xor cx, cx
+mov bx, 10
+pu_div:
+xor dx, dx
+div bx                 ; division sin signo: soporta 32768 (8000h)
+push dx
+inc cx
+cmp ax, 0
+jne pu_div
+pu_out:
+pop dx
+add dl, '0'
+mov ah, 02h
+int 21h
+loop pu_out
+pop dx
+pop cx
+pop bx
+pop ax
+ret
+PRINT_UINT endp
+PRINT_INT proc             ; imprime AX como entero CON signo (-32768..32767)
+push ax
+push dx
+cmp ax, 0
+jge pi_pos
+push ax
+mov dl, '-'
+mov ah, 02h
+int 21h
+pop ax
+neg ax                 ; si AX = -32768 (8000h), queda 8000h (32768 sin signo)
 pi_pos:
-    xor cx, cx
-    mov bx, 10
-pi_div:
-    xor dx, dx
-    div bx
-    push dx
-    inc cx
-    cmp ax, 0
-    jne pi_div
-pi_out:
-    pop dx
-    add dl, '0'
-    mov ah, 02h
-    int 21h
-    loop pi_out
-    pop dx
-    pop cx
-    pop bx
-    pop ax
-    ret
+call PRINT_UINT        ; imprime la magnitud sin volver a revisar signo
+pop dx
+pop ax
+ret
 PRINT_INT endp
-
-PRINT_REAL proc            ; AX = valor x10 -> "ent.d"
-    push ax
-    push bx
-    push dx
-    cmp ax, 0
-    jge pr_pos
-    push ax
-    mov dl, '-'
-    mov ah, 02h
-    int 21h
-    pop ax
-    neg ax
+PRINT_REAL proc            ; AX = valor x10 -> "ent.d" (-3276.8..3276.7)
+push ax
+push bx
+push dx
+cmp ax, 0
+jge pr_pos
+push ax
+mov dl, '-'
+mov ah, 02h
+int 21h
+pop ax
+neg ax                 ; si AX = -32768, queda 32768 sin signo
 pr_pos:
-    xor dx, dx
-    mov bx, 10
-    div bx                 ; AX = parte entera, DX = decimal
-    push dx
-    call PRINT_INT
-    mov dl, '.'
-    mov ah, 02h
-    int 21h
-    pop dx
-    add dl, '0'
-    mov ah, 02h
-    int 21h
-    pop dx
-    pop bx
-    pop ax
-    ret
+xor dx, dx
+mov bx, 10
+div bx                 ; AX = parte entera, DX = decimal (division sin signo)
+push dx
+call PRINT_UINT        ; imprime parte entera sin volver a revisar signo
+mov dl, '.'
+mov ah, 02h
+int 21h
+pop dx
+add dl, '0'
+mov ah, 02h
+int 21h
+pop dx
+pop bx
+pop ax
+ret
 PRINT_REAL endp
 """;
-    }
+}
 }

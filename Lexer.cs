@@ -34,8 +34,6 @@ namespace LexerProject
         public const string Eof             = "EOF";
 
         // ------------------------------------------------------------------
-        // NUEVO: palabras reservadas del lenguaje, numeración 200-213 en el
-        // orden exacto solicitado.
         //
         // "entero" y "real" usan los nombres TIPO_ENTERO / TIPO_REAL en vez
         // de reutilizar ENTERO (101) / REAL (102). Esos dos ya existen para
@@ -616,7 +614,7 @@ namespace LexerProject
                         if (trans.Consume) lexeme.Append(raw);
                         else Retract();
 
-                        // -------- NUEVO: reconocimiento de palabras reservadas --------
+                        
                         // El autómata no se toca: sigue reconociendo cualquier letra
                         // seguida de letras/dígitos como IDENTIFICADOR exactamente
                         // igual que antes (ver fila del estado 1 en BuildMatrix). Lo
